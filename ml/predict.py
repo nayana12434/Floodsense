@@ -1,8 +1,6 @@
-
 import pandas as pd
 import numpy as np
 from pathlib import Path
-from datetime import datetime, timezone
 
 # ==========================================
 # FLOODSENSE - FLOOD RISK PREDICTION
@@ -18,9 +16,13 @@ ROAD_FILE = DATA_DIR / "road_segments.csv"
 MAPPING_FILE = DATA_DIR / "road_id_mapping.csv"
 ELEVATION_FILE = DATA_DIR / "elevation.csv"
 
+FLOOD_MAPPING_FILE = (
+    DATA_DIR / "road_flood_mapping_filtered.csv"
+)
+
 OUTPUT_FILE = PREDICTION_DIR / "road_risk_predictions.csv"
 
-MODEL_VERSION = "baseline-1.0"
+MODEL_VERSION = "baseline-1.2"
 PREDICTION_SOURCE = "rule_based_baseline"
 
 
@@ -32,31 +34,31 @@ def load_data():
 
     print("\nLoading FloodSense datasets...")
 
-    required_files = [RAIN_FILE, ROAD_FILE, MAPPING_FILE]
+    for file in [RAIN_FILE, ROAD_FILE, MAPPING_FILE]:
 
-    for file in required_files:
         if not file.exists():
-            raise FileNotFoundError(f"Missing required file: {file}")
+            raise FileNotFoundError(f"Missing file: {file}")
 
     rainfall = pd.read_csv(RAIN_FILE)
     roads = pd.read_csv(ROAD_FILE)
     mapping = pd.read_csv(MAPPING_FILE)
 
-    # Check required columns
-    if "time" not in rainfall.columns:
-        raise ValueError("Rainfall data must contain a time column.")
-
-    if "precipitation_mm" not in rainfall.columns:
-        raise ValueError("Rainfall data must contain precipitation_mm.")
-
     # Match official road IDs
+
     roads = roads.merge(
         mapping[["road_id", "segment_id"]],
         on="segment_id",
-        how="inner"
+        how="inner",
+        validate="one_to_one"
     )
 
-    # Load elevation if available
+    if roads["road_id"].duplicated().any():
+        raise ValueError("Duplicate road IDs found.")
+
+    # --------------------------------------
+    # LOAD ELEVATION
+    # --------------------------------------
+
     if ELEVATION_FILE.exists() and ELEVATION_FILE.stat().st_size > 0:
 
         elevation = pd.read_csv(ELEVATION_FILE)
@@ -70,176 +72,359 @@ def load_data():
             roads = roads.merge(
                 elevation,
                 on="road_id",
-                how="left"
+                how="left",
+                validate="one_to_one"
             )
-
-            print("Elevation data loaded.")
 
         else:
             roads["elevation_m"] = np.nan
 
     else:
         roads["elevation_m"] = np.nan
-        print("Elevation data not available. Using rainfall-only baseline.")
+
+    # --------------------------------------
+    # LOAD FLOOD-LOCATION FEATURES
+    # --------------------------------------
+
+    print("\nLoading flood-location features...")
+
+    if FLOOD_MAPPING_FILE.exists():
+
+        flood_mapping = pd.read_csv(FLOOD_MAPPING_FILE)
+
+        required_columns = [
+            "segment_id",
+            "source_file",
+            "distance_m"
+        ]
+
+        for column in required_columns:
+
+            if column not in flood_mapping.columns:
+                raise ValueError(
+                    f"Missing flood mapping column: {column}"
+                )
+
+        # Retain valid mappings within 500 metres.
+
+        flood_mapping = flood_mapping[
+            flood_mapping["distance_m"].between(0, 500)
+        ].copy()
+
+        flood_mapping["location_type"] = (
+            flood_mapping["source_file"].map({
+                "flood_prone_locations.kml.kml": "flood_prone",
+                "low_lying_areas.kml.kml": "low_lying",
+                "vulnerable_locations.kml.kml": "vulnerable"
+            })
+        )
+
+        flood_mapping = flood_mapping.dropna(
+            subset=["location_type"]
+        )
+
+        # Count locations for each road.
+
+        flood_features = (
+            flood_mapping
+            .pivot_table(
+                index="segment_id",
+                columns="location_type",
+                values="distance_m",
+                aggfunc="count",
+                fill_value=0
+            )
+            .reset_index()
+        )
+
+        # Ensure all columns exist.
+
+        for column in [
+            "flood_prone",
+            "low_lying",
+            "vulnerable"
+        ]:
+
+            if column not in flood_features.columns:
+                flood_features[column] = 0
+
+        flood_features = flood_features.rename(columns={
+            "flood_prone": "flood_prone_count",
+            "low_lying": "low_lying_count",
+            "vulnerable": "vulnerable_count"
+        })
+
+        roads = roads.merge(
+            flood_features,
+            on="segment_id",
+            how="left",
+            validate="one_to_one"
+        )
+
+    else:
+
+        print("Flood mapping file not found.")
+
+        roads["flood_prone_count"] = 0
+        roads["low_lying_count"] = 0
+        roads["vulnerable_count"] = 0
+
+    # Fill missing counts with zero.
+
+    flood_columns = [
+        "flood_prone_count",
+        "low_lying_count",
+        "vulnerable_count"
+    ]
+
+    roads[flood_columns] = (
+        roads[flood_columns].fillna(0)
+    )
+
+    # --------------------------------------
+    # PREPARE FLOOD SUSCEPTIBILITY SCORE
+    # --------------------------------------
+
+    roads["flood_location_count"] = (
+        roads["flood_prone_count"]
+        + roads["low_lying_count"]
+        + roads["vulnerable_count"]
+    )
+
+    roads["near_flood_prone_location"] = (
+        roads["flood_location_count"] > 0
+    ).astype(int)
+
+    # Initial heuristic susceptibility score.
+    # These coefficients require future validation.
+
+    roads["flood_location_risk"] = (
+        0.50 * roads["flood_prone_count"].clip(upper=2) / 2
+        + 0.30 * roads["low_lying_count"].clip(upper=2) / 2
+        + 0.20 * roads["vulnerable_count"].clip(upper=2) / 2
+    ).clip(0, 1)
+
+    # --------------------------------------
+    # PREPARE RAINFALL
+    # --------------------------------------
+
+    rainfall["precipitation_mm"] = pd.to_numeric(
+        rainfall["precipitation_mm"],
+        errors="coerce"
+    ).fillna(0)
+
+    if "rain_probability" not in rainfall.columns:
+        rainfall["rain_probability"] = 0
+
+    rainfall["rain_probability"] = pd.to_numeric(
+        rainfall["rain_probability"],
+        errors="coerce"
+    ).fillna(0)
+
+    if "time" not in rainfall.columns:
+        raise ValueError("Missing rainfall timestamp column: time")
+
+    print("\nDataset summary:")
 
     print("Rainfall records:", len(rainfall))
     print("Road segments:", len(roads))
+
+    print(
+        "Roads with elevation:",
+        roads["elevation_m"].notna().sum()
+    )
+
+    print(
+        "Roads without elevation:",
+        roads["elevation_m"].isna().sum()
+    )
+
+    print(
+        "Roads with nearby flood-related locations:",
+        roads["near_flood_prone_location"].sum()
+    )
 
     return rainfall, roads
 
 
 # ==========================================
-# CALCULATE ELEVATION VULNERABILITY
+# ELEVATION VULNERABILITY
 # ==========================================
 
 def calculate_elevation_risk(roads):
 
     elevation = roads["elevation_m"]
 
-    if elevation.notna().sum() < 2:
-        return pd.Series(0.5, index=roads.index)
+    # Lower elevation receives higher relative
+    # vulnerability within the available dataset.
 
-    # Lower elevation receives a higher relative vulnerability score.
     percentile = elevation.rank(pct=True)
 
-    elevation_risk = 1 - percentile
-
-    # Missing elevation receives a neutral score.
-    elevation_risk = elevation_risk.fillna(0.5)
-
-    return elevation_risk.clip(0, 1)
+    return (1 - percentile).clip(0, 1)
 
 
 # ==========================================
-# CALCULATE FLOOD RISK
-# ==========================================
-
-def calculate_risk(rainfall_mm, rain_probability, elevation_risk):
-
-    # Normalize rainfall intensity.
-    rainfall_risk = min(max(float(rainfall_mm) / 20.0, 0), 1)
-
-    # Normalize rain probability.
-    probability_risk = min(
-        max(float(rain_probability) / 100.0, 0),
-        1
-    )
-
-    # Rainfall contribution.
-    rain_score = (
-        0.70 * rainfall_risk +
-        0.30 * probability_risk
-    )
-
-    # When elevation is available, combine both factors.
-    # Otherwise, use rainfall only.
-    risk_score = (
-        0.70 * rain_score +
-        0.30 * elevation_risk
-    )
-
-    return round(float(np.clip(risk_score, 0, 1)), 3)
-
-
-# ==========================================
-# RISK LEVEL
-# ==========================================
-
-def get_risk_level(score):
-
-    if score < 0.30:
-        return "LOW"
-
-    elif score < 0.60:
-        return "MODERATE"
-
-    elif score < 0.80:
-        return "HIGH"
-
-    else:
-        return "VERY HIGH"
-
-
-# ==========================================
-# GENERATE ROAD-WISE PREDICTIONS
+# GENERATE PREDICTIONS
 # ==========================================
 
 def generate_predictions():
 
     rainfall, roads = load_data()
 
-    roads["elevation_risk"] = calculate_elevation_risk(roads)
+    roads["elevation_risk"] = (
+        calculate_elevation_risk(roads)
+    )
 
-    # Use neutral elevation vulnerability when no elevation exists.
-    elevation_available = roads["elevation_m"].notna().sum() >= 2
+    print("\nGenerating road-wise predictions...")
 
-    if not elevation_available:
-        roads["elevation_risk"] = 0
+    # Combine every road with every forecast timestamp.
 
-    predictions = []
+    result = roads.merge(
+        rainfall,
+        how="cross"
+    )
 
-    print("\nGenerating road-wise flood risk predictions...")
+    result = result.rename(
+        columns={"time": "forecast_at"}
+    )
 
-    for _, rain in rainfall.iterrows():
+    # --------------------------------------
+    # RAINFALL RISK
+    # --------------------------------------
 
-        forecast_time = str(rain["time"])
+    result["rainfall_risk"] = (
+        result["precipitation_mm"] / 20.0
+    ).clip(0, 1)
 
-        rainfall_mm = rain["precipitation_mm"]
+    result["probability_risk"] = (
+        result["rain_probability"] / 100.0
+    ).clip(0, 1)
 
-        rain_probability = rain.get("rain_probability", 0)
+    result["rain_score"] = (
+        0.70 * result["rainfall_risk"]
+        + 0.30 * result["probability_risk"]
+    )
 
-        if pd.isna(rainfall_mm):
-            rainfall_mm = 0
+    # --------------------------------------
+    # COMBINE RISK COMPONENTS
+    # --------------------------------------
 
-        if pd.isna(rain_probability):
-            rain_probability = 0
+    has_elevation = result["elevation_risk"].notna()
 
-        for _, road in roads.iterrows():
+    # Weights:
+    # Rainfall = 60%
+    # Elevation = 25%
+    # Flood-location susceptibility = 15%
 
-            elevation_risk = road["elevation_risk"]
+    weighted_score = (
+        0.60 * result["rain_score"]
+        + 0.25 * result["elevation_risk"].fillna(0)
+        + 0.15 * result["flood_location_risk"]
+    )
 
-            score = calculate_risk(
-                rainfall_mm,
-                rain_probability,
-                elevation_risk
-            )
+    # If elevation is missing, redistribute its
+    # weight across the available components.
 
-            predictions.append({
+    total_weight = (
+        0.60
+        + 0.15
+        + 0.25 * has_elevation.astype(float)
+    )
 
-                "road_id": int(road["road_id"]),
+    result["risk_score"] = (
+        weighted_score / total_weight
+    )
 
-                "segment_id": road["segment_id"],
+    result["risk_score"] = (
+        result["risk_score"]
+        .clip(0, 1)
+        .round(3)
+    )
 
-                "osm_way_id": road["osm_way_id"],
+    # --------------------------------------
+    # RISK CLASSIFICATION
+    # --------------------------------------
 
-                "risk_score": score,
+    result["risk_level"] = np.select(
+        [
+            result["risk_score"] < 0.30,
+            result["risk_score"] < 0.60,
+            result["risk_score"] < 0.80
+        ],
+        [
+            "LOW",
+            "MODERATE",
+            "HIGH"
+        ],
+        default="VERY HIGH"
+    )
 
-                "risk_level": get_risk_level(score),
+    # --------------------------------------
+    # METADATA
+    # --------------------------------------
 
-                "forecast_at": forecast_time,
+    result["source"] = PREDICTION_SOURCE
 
-                "source": PREDICTION_SOURCE,
+    result["model_version"] = MODEL_VERSION
 
-                "model_version": MODEL_VERSION
+    # --------------------------------------
+    # FINAL OUTPUT
+    # --------------------------------------
 
-            })
+    result = result[
+        [
+            "road_id",
+            "segment_id",
+            "osm_way_id",
+            "risk_score",
+            "risk_level",
+            "forecast_at",
+            "source",
+            "model_version"
+        ]
+    ]
 
-    result = pd.DataFrame(predictions)
+    # --------------------------------------
+    # SAVE PREDICTIONS
+    # --------------------------------------
 
-    PREDICTION_DIR.mkdir(parents=True, exist_ok=True)
+    PREDICTION_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
-    result.to_csv(OUTPUT_FILE, index=False)
+    result.to_csv(
+        OUTPUT_FILE,
+        index=False
+    )
 
     print("\n===================================")
     print("FLOODSENSE PREDICTIONS GENERATED")
     print("===================================")
 
     print("Total predictions:", len(result))
-    print("Unique roads:", result["road_id"].nunique())
-    print("Forecast timestamps:", result["forecast_at"].nunique())
+
+    print(
+        "Unique roads:",
+        result["road_id"].nunique()
+    )
+
+    print(
+        "Forecast timestamps:",
+        result["forecast_at"].nunique()
+    )
 
     print("\nRisk distribution:")
+
     print(result["risk_level"].value_counts())
+
+    print("\nRisk score summary:")
+
+    print(result["risk_score"].describe())
+
+    print("\nSample predictions:")
+
+    print(result.head())
 
     print("\nSaved to:", OUTPUT_FILE)
 
@@ -253,20 +438,26 @@ def generate_predictions():
 def get_risk(road_id, time=None):
 
     if not OUTPUT_FILE.exists():
+
         raise FileNotFoundError(
-            "Predictions not found. Run generate_predictions() first."
+            "Run generate_predictions() first."
         )
 
     data = pd.read_csv(OUTPUT_FILE)
 
-    road_data = data[data["road_id"] == int(road_id)]
+    road_data = data[
+        data["road_id"] == int(road_id)
+    ]
 
     if road_data.empty:
         return None
 
     if time is not None:
 
-        requested_time = pd.to_datetime(time, utc=True)
+        requested_time = pd.to_datetime(
+            time,
+            utc=True
+        )
 
         forecast_times = pd.to_datetime(
             road_data["forecast_at"],
@@ -274,12 +465,13 @@ def get_risk(road_id, time=None):
         )
 
         closest_index = (
-            (forecast_times - requested_time).abs()
-        ).idxmin()
+            forecast_times - requested_time
+        ).abs().idxmin()
 
         selected = road_data.loc[closest_index]
 
     else:
+
         selected = road_data.iloc[0]
 
     return {
