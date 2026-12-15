@@ -1,91 +1,251 @@
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   MapContainer,
   TileLayer,
   CircleMarker,
   Polyline,
   Popup,
+  useMapEvents,
 } from "react-leaflet";
 
 import "leaflet/dist/leaflet.css";
 import "./App.css";
 
-const initialReports = [
-  {
-    id: 1,
-    location: "Koramangala",
-    description: "Waterlogging reported",
-    lat: 12.9352,
-    lng: 77.6245,
-    status: "Reported",
-  },
-  {
-    id: 2,
-    location: "BTM Layout",
-    description: "Heavy water accumulation",
-    lat: 12.9166,
-    lng: 77.6101,
-    status: "Reported",
-  },
-];
+const API_BASE = "http://127.0.0.1:8000";
 
-const demoRoute = [
-  [12.927, 77.62],
-  [12.923, 77.615],
-  [12.918, 77.612],
-  [12.912, 77.606],
-];
+function MapClickHandler({ selectionMode, onMapClick }) {
+  useMapEvents({
+    click(e) {
+      if (selectionMode) {
+        onMapClick(e.latlng.lat, e.latlng.lng);
+      }
+    },
+  });
+
+  return null;
+}
 
 function App() {
-  const [reports, setReports] = useState(initialReports);
+  const [reports, setReports] = useState([]);
+  const [rainfall, setRainfall] = useState(null);
+  const [weatherLoading, setWeatherLoading] = useState(true);
+  const [reportLoading, setReportLoading] = useState(true);
+
   const [location, setLocation] = useState("");
   const [description, setDescription] = useState("");
-  const [start, setStart] = useState("Koramangala");
-  const [destination, setDestination] = useState("Indiranagar");
-  const [showRoute, setShowRoute] = useState(false);
+  const [reportLat, setReportLat] = useState("12.9352");
+  const [reportLon, setReportLon] = useState("77.6245");
+
+  const [start, setStart] = useState("Starting point");
+  const [destination, setDestination] = useState("Destination");
+  const [startLat, setStartLat] = useState("12.9352");
+  const [startLon, setStartLon] = useState("77.6245");
+  const [endLat, setEndLat] = useState("12.9270");
+  const [endLon, setEndLon] = useState("77.6200");
+
+  const [selectionMode, setSelectionMode] = useState(null);
+  const [routeData, setRouteData] = useState(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+
+  const [reportMessage, setReportMessage] = useState("");
+  const [routeMessage, setRouteMessage] = useState("");
+  const [apiError, setApiError] = useState("");
   const [activeSection, setActiveSection] = useState("Overview");
 
-  function submitReport(e) {
-    e.preventDefault();
+  useEffect(() => {
+    async function loadDashboard() {
+      try {
+        const response = await fetch(`${API_BASE}/api/rain`);
 
-    if (!location.trim() || !description.trim()) {
-      alert("Please enter both location and description.");
-      return;
+        if (!response.ok) {
+          throw new Error("Weather service unavailable");
+        }
+
+        setRainfall(await response.json());
+      } catch {
+        setApiError("Weather service unavailable. Check the backend.");
+      } finally {
+        setWeatherLoading(false);
+      }
+
+      await loadReports();
     }
 
-    const newReport = {
-      id: Date.now(),
-      location: location.trim(),
-      description: description.trim(),
-      lat: 12.927 + (Math.random() - 0.5) * 0.025,
-      lng: 77.62 + (Math.random() - 0.5) * 0.025,
-      status: "Reported",
-    };
+    loadDashboard();
+  }, []);
 
-    setReports((previous) => [newReport, ...previous]);
-    setLocation("");
-    setDescription("");
-    alert("Your waterlogging report has been added!");
+  async function loadReports() {
+    setReportLoading(true);
+
+    try {
+      const response = await fetch(`${API_BASE}/api/reports`);
+
+      if (!response.ok) {
+        throw new Error("Unable to load reports");
+      }
+
+      const data = await response.json();
+
+      setReports(
+        data.map((report) => ({
+          id: report.id,
+          location: "Reported location",
+          description: report.description || "Waterlogging reported",
+          lat: Number(report.lat),
+          lng: Number(report.lon),
+          status: `${report.confirmations} confirmation(s)`,
+        }))
+      );
+    } catch {
+      setReportMessage(
+        "Could not load saved reports. Check your database connection."
+      );
+    } finally {
+      setReportLoading(false);
+    }
   }
 
-  function findRoute(e) {
-    e.preventDefault();
+  function getRainfallStatus() {
+    if (!rainfall) return "Unavailable";
 
-    if (!start.trim() || !destination.trim()) {
-      alert("Please enter both starting point and destination.");
+    const value = Number(rainfall.rain_mm);
+
+    if (value === 0) return "No rainfall";
+    if (value <= 2) return "Light";
+    if (value <= 7) return "Moderate";
+
+    return "Heavy";
+  }
+
+  function handleMapClick(lat, lon) {
+    if (selectionMode === "route") {
+      if (selectionStep.current === "start") {
+        setStartLat(lat.toFixed(6));
+        setStartLon(lon.toFixed(6));
+        setStart("Selected map location");
+
+        selectionStep.current = "destination";
+        setRouteMessage("Starting point selected. Now click the destination.");
+      } else {
+        setEndLat(lat.toFixed(6));
+        setEndLon(lon.toFixed(6));
+        setDestination("Selected map location");
+
+        selectionStep.current = "start";
+        setSelectionMode(null);
+        setRouteMessage("Both route locations selected. Click Compare Routes.");
+      }
+    }
+
+    if (selectionMode === "report") {
+      setReportLat(lat.toFixed(6));
+      setReportLon(lon.toFixed(6));
+      setSelectionMode(null);
+      setReportMessage("Report location selected from the map.");
+    }
+  }
+
+  const selectionStep = { current: "start" };
+
+  async function submitReport(e) {
+    e.preventDefault();
+    setReportMessage("");
+
+    const lat = Number(reportLat);
+    const lon = Number(reportLon);
+
+    if (!location.trim() || !description.trim()) {
+      setReportMessage("Please enter a location and description.");
       return;
     }
 
-    setShowRoute(true);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      setReportMessage("Please select valid coordinates.");
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_BASE}/api/reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lat,
+          lon,
+          description: `${location.trim()}: ${description.trim()}`,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Report submission failed");
+      }
+
+      setReportMessage("Your report was submitted successfully!");
+      setLocation("");
+      setDescription("");
+
+      await loadReports();
+    } catch (error) {
+      setReportMessage(`Report could not be submitted: ${error.message}`);
+    }
+  }
+
+  async function findRoute(e) {
+    e.preventDefault();
+
+    setRouteLoading(true);
+    setRouteMessage("");
+    setRouteData(null);
+
+    try {
+      const params = new URLSearchParams({
+        start_lat: startLat,
+        start_lon: startLon,
+        end_lat: endLat,
+        end_lon: endLon,
+        rain_mm: String(rainfall?.rain_mm ?? 0),
+      });
+
+      const response = await fetch(
+        `${API_BASE}/api/route?${params.toString()}`
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Route calculation failed");
+      }
+
+      setRouteData(data);
+      setRouteMessage("Route comparison completed successfully.");
+    } catch (error) {
+      setRouteMessage(`Unable to calculate route: ${error.message}`);
+    } finally {
+      setRouteLoading(false);
+    }
   }
 
   function goToSection(section) {
     setActiveSection(section);
+
     document.getElementById(section)?.scrollIntoView({
       behavior: "smooth",
       block: "start",
     });
+  }
+
+  function beginRouteSelection() {
+    selectionStep.current = "start";
+    setSelectionMode("route");
+    setRouteMessage("Click the map to select your starting point.");
+    setRouteData(null);
+  }
+
+  function beginReportSelection() {
+    setSelectionMode("report");
+    setReportMessage("Click the map to choose the report location.");
   }
 
   return (
@@ -101,27 +261,30 @@ function App() {
 
         <p className="nav-heading">MENU</p>
 
-        {["Overview", "Waterlogging Map", "Safe Routes", "Citizen Reports"].map(
-          (section) => (
-            <button
-              key={section}
-              className={`nav-link ${
-                activeSection === section ? "active" : ""
-              }`}
-              onClick={() => goToSection(section)}
-            >
-              <span>
-                {{
-                  Overview: "☰",
-                  "Waterlogging Map": "📍",
-                  "Safe Routes": "🛣️",
-                  "Citizen Reports": "📨",
-                }[section]}
-              </span>
-              {section}
-            </button>
-          )
-        )}
+        {[
+          "Overview",
+          "Waterlogging Map",
+          "Safe Routes",
+          "Citizen Reports",
+        ].map((section) => (
+          <button
+            key={section}
+            className={`nav-link ${
+              activeSection === section ? "active" : ""
+            }`}
+            onClick={() => goToSection(section)}
+          >
+            <span>
+              {{
+                Overview: "☰",
+                "Waterlogging Map": "📍",
+                "Safe Routes": "🛣️",
+                "Citizen Reports": "📨",
+              }[section]}
+            </span>
+            {section}
+          </button>
+        ))}
 
         <div className="sidebar-note">
           <span>🌧️</span>
@@ -139,18 +302,16 @@ function App() {
               Monitor waterlogging and explore safer mobility in Bengaluru.
             </p>
           </div>
-          <div className="location-tag">
-            📍 Bengaluru
-          </div>
+          <div className="location-tag">📍 Bengaluru</div>
         </header>
 
         <section id="Overview" className="dashboard-section">
           <div className="section-heading">
             <div>
               <h2>Overview</h2>
-              <p>Current monitoring summary</p>
+              <p>Live monitoring summary</p>
             </div>
-            <span className="demo-label">DEMO DATA</span>
+            <span className="demo-label">LIVE API DATA</span>
           </div>
 
           <div className="stats-grid">
@@ -158,17 +319,23 @@ function App() {
               <div className="stat-icon blue">🌧️</div>
               <div>
                 <p>Rainfall Status</p>
-                <h3>Moderate</h3>
-                <span>Sample status</span>
+                <h3>
+                  {weatherLoading ? "Loading..." : getRainfallStatus()}
+                </h3>
+                <span>
+                  {rainfall
+                    ? `${rainfall.rain_mm} mm · ${rainfall.source}`
+                    : "Weather data unavailable"}
+                </span>
               </div>
             </div>
 
             <div className="stat-card">
               <div className="stat-icon orange">⚠️</div>
               <div>
-                <p>Flood Alerts</p>
-                <h3>3</h3>
-                <span>Sample alerts</span>
+                <p>Flood Reports</p>
+                <h3>{reports.length}</h3>
+                <span>Active reports</span>
               </div>
             </div>
 
@@ -177,7 +344,7 @@ function App() {
               <div>
                 <p>Citizen Reports</p>
                 <h3>{reports.length}</h3>
-                <span>Reports in this session</span>
+                <span>Retrieved from backend</span>
               </div>
             </div>
 
@@ -185,33 +352,58 @@ function App() {
               <div className="stat-icon green">🛣️</div>
               <div>
                 <p>Route Options</p>
-                <h3>2</h3>
-                <span>Demo comparison</span>
+                <h3>{routeData ? (routeData.safer ? 2 : 1) : 0}</h3>
+                <span>Calculated routes</span>
               </div>
             </div>
           </div>
+
+          {rainfall && (
+            <p className="api-info">
+              Forecast: {rainfall.forecast_time || "Latest available"} ·
+              Source: {rainfall.source}
+            </p>
+          )}
+
+          {apiError && <p className="error-message">{apiError}</p>}
         </section>
 
         <section id="Waterlogging Map" className="dashboard-section">
           <div className="section-heading">
             <div>
               <h2>Bengaluru Waterlogging Map</h2>
-              <p>Explore reported waterlogging locations.</p>
+              <p>Click the map to select locations.</p>
             </div>
           </div>
 
+          {selectionMode && (
+            <p className="api-info">
+              {selectionMode === "route"
+                ? selectionStep.current === "start"
+                  ? "📍 Click the map to select your starting point."
+                  : "📍 Click the map to select your destination."
+                : "💧 Click the map to select your report location."}
+            </p>
+          )}
+
           <div className="map-card">
             <div className="map-legend">
-              <span><i className="dot red-dot" /> Reported waterlogging</span>
-              <span><i className="dot green-dot" /> Demo route</span>
+              <span><i className="dot red-dot" /> Waterlogging</span>
+              <span><i className="dot green-dot" /> Risk-weighted route</span>
+              <span><i className="dot blue-dot" /> Normal route</span>
             </div>
 
             <MapContainer
               center={[12.927, 77.62]}
-              zoom={13}
+              zoom={14}
               scrollWheelZoom={true}
               className="dashboard-map"
             >
+              <MapClickHandler
+                selectionMode={selectionMode}
+                onMapClick={handleMapClick}
+              />
+
               <TileLayer
                 attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -232,41 +424,80 @@ function App() {
                     <strong>{report.location}</strong>
                     <br />
                     {report.description}
+                    <br />
+                    {report.status}
                   </Popup>
                 </CircleMarker>
               ))}
 
-              {showRoute && (
+              <CircleMarker
+                center={[Number(startLat), Number(startLon)]}
+                radius={7}
+                pathOptions={{ color: "#2563eb", fillColor: "#3b82f6", fillOpacity: 1 }}
+              >
+                <Popup>Starting point</Popup>
+              </CircleMarker>
+
+              <CircleMarker
+                center={[Number(endLat), Number(endLon)]}
+                radius={7}
+                pathOptions={{ color: "#16a34a", fillColor: "#22c55e", fillOpacity: 1 }}
+              >
+                <Popup>Destination</Popup>
+              </CircleMarker>
+
+              {routeData?.normal?.coords && (
                 <Polyline
-                  positions={demoRoute}
-                  pathOptions={{
-                    color: "#16a34a",
-                    weight: 5,
-                    opacity: 0.85,
-                  }}
-                />
+                  positions={routeData.normal.coords}
+                  pathOptions={{ color: "#2563eb", weight: 5 }}
+                >
+                  <Popup>Normal route</Popup>
+                </Polyline>
+              )}
+
+              {routeData?.safer?.coords && (
+                <Polyline
+                  positions={routeData.safer.coords}
+                  pathOptions={{ color: "#16a34a", weight: 5 }}
+                >
+                  <Popup>Risk-weighted route</Popup>
+                </Polyline>
               )}
             </MapContainer>
           </div>
+
+          <button
+            className="primary-button"
+            type="button"
+            onClick={loadReports}
+          >
+            🔄 Refresh Reports
+          </button>
+
+          {reportLoading && <p>Loading reports...</p>}
         </section>
 
         <section id="Safe Routes" className="dashboard-section">
           <div className="section-heading">
             <div>
               <h2>Safe Route Finder</h2>
-              <p>Enter your journey details to view a demo comparison.</p>
+              <p>Select your journey locations on the map.</p>
             </div>
           </div>
 
           <div className="content-card">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={beginRouteSelection}
+            >
+              📍 Select Start and Destination on Map
+            </button>
+
             <form onSubmit={findRoute} className="route-form">
               <label>
                 Starting point
-                <input
-                  value={start}
-                  onChange={(e) => setStart(e.target.value)}
-                  placeholder="Enter starting location"
-                />
+                <input value={start} onChange={(e) => setStart(e.target.value)} />
               </label>
 
               <label>
@@ -274,35 +505,68 @@ function App() {
                 <input
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
-                  placeholder="Enter destination"
                 />
               </label>
 
-              <button className="primary-button" type="submit">
-                🧭 Compare Routes
+              <div className="route-coordinate-grid">
+                <label>
+                  Start latitude
+                  <input value={startLat} onChange={(e) => setStartLat(e.target.value)} />
+                </label>
+                <label>
+                  Start longitude
+                  <input value={startLon} onChange={(e) => setStartLon(e.target.value)} />
+                </label>
+                <label>
+                  Destination latitude
+                  <input value={endLat} onChange={(e) => setEndLat(e.target.value)} />
+                </label>
+                <label>
+                  Destination longitude
+                  <input value={endLon} onChange={(e) => setEndLon(e.target.value)} />
+                </label>
+              </div>
+
+              <button
+                className="primary-button"
+                type="submit"
+                disabled={routeLoading}
+              >
+                {routeLoading ? "Calculating..." : "🧭 Compare Routes"}
               </button>
             </form>
 
-            {showRoute && (
+            {routeMessage && <p className="api-info">{routeMessage}</p>}
+
+            {routeData && (
               <div className="route-results">
-                <h3>Demo route comparison</h3>
+                <h3>Route comparison</h3>
+
                 <div className="route-option">
                   <div>
-                    <strong>Suggested route</strong>
-                    <p>{start} to {destination}</p>
+                    <strong>Normal route</strong>
+                    <p>Distance: {(routeData.normal.length_m / 1000).toFixed(2)} km</p>
+                    <p>Maximum risk: {routeData.normal.max_risk}</p>
+                    <p>{routeData.normal.risk_label}</p>
                   </div>
-                  <span className="safe-tag">Demo safer option</span>
+                  <span className="risk-tag">Normal</span>
                 </div>
-                <div className="route-option">
-                  <div>
-                    <strong>Alternative route</strong>
-                    <p>Another possible road connection</p>
+
+                {routeData.safer && (
+                  <div className="route-option">
+                    <div>
+                      <strong>Risk-weighted route</strong>
+                      <p>Distance: {(routeData.safer.length_m / 1000).toFixed(2)} km</p>
+                      <p>Maximum risk: {routeData.safer.max_risk}</p>
+                      <p>{routeData.safer.risk_label}</p>
+                    </div>
+                    <span className="safe-tag">Alternative</span>
                   </div>
-                  <span className="risk-tag">Risk needs checking</span>
-                </div>
+                )}
+
                 <p className="demo-disclaimer">
-                  These are demonstration options, not live navigation or
-                  verified flood-safe routes. The map line is illustrative.
+                  These are backend-calculated route suggestions, not
+                  guaranteed flood-safe navigation.
                 </p>
               </div>
             )}
@@ -321,7 +585,7 @@ function App() {
             <div className="content-card">
               <form onSubmit={submitReport} className="report-form">
                 <label>
-                  Location
+                  Location name
                   <input
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
@@ -337,6 +601,33 @@ function App() {
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Describe the waterlogging..."
                     rows={4}
+                    maxLength={500}
+                    required
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={beginReportSelection}
+                >
+                  📍 Choose Report Location on Map
+                </button>
+
+                <label>
+                  Selected latitude
+                  <input
+                    value={reportLat}
+                    onChange={(e) => setReportLat(e.target.value)}
+                    required
+                  />
+                </label>
+
+                <label>
+                  Selected longitude
+                  <input
+                    value={reportLon}
+                    onChange={(e) => setReportLon(e.target.value)}
                     required
                   />
                 </label>
@@ -344,11 +635,19 @@ function App() {
                 <button className="primary-button" type="submit">
                   📨 Submit Report
                 </button>
+
+                {reportMessage && <p className="api-info">{reportMessage}</p>}
               </form>
             </div>
 
             <div className="content-card recent-card">
               <h3>Recent Citizen Reports ({reports.length})</h3>
+
+              {reportLoading && <p>Loading reports...</p>}
+
+              {!reportLoading && reports.length === 0 && (
+                <p>No active reports available yet.</p>
+              )}
 
               {reports.map((report) => (
                 <div className="report-item" key={report.id}>
