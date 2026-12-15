@@ -1,0 +1,4 @@
+[
+  {"name": "Sample low spot A", "lat": 12.9345, "lon": 77.6210, "radius_m": 250, "vulnerability": 0.9},
+  {"name": "Sample low spot B", "lat": 12.9390, "lon": 77.6270, "radius_m": 200, "vulnerability": 0.7}
+]

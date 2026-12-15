@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+osmnx>=2.0,<3
+networkx
+scikit-learn
+httpx
+pytest
