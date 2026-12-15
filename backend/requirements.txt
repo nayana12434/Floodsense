@@ -1,9 +1,6 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
-osmnx==2.0.2
 networkx==3.4.2
 httpx==0.28.1
 pydantic-settings==2.9.1
 psycopg[binary,pool]==3.2.10
-python-multipart==0.0.20
-pytest==8.3.5

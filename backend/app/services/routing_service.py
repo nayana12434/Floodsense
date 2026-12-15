@@ -1,4 +1,5 @@
 
+import hashlib
 import networkx as nx
 
 from .geo import distance_m
@@ -6,9 +7,38 @@ from .risk_service import get_risk
 from ..config import settings
 
 
+class LocationTooFarError(ValueError):
+    pass
+
+
 def _segment_key(osm_id, u, v):
     a, b = sorted((int(u), int(v)))
     return f"osm-{int(osm_id)}-{a}-{b}"
+
+
+def _nearest_node(graph, lat, lon):
+    nearest = min(
+        graph.nodes,
+        key=lambda node: distance_m(
+            lat, lon,
+            graph.nodes[node]["y"],
+            graph.nodes[node]["x"]
+        )
+    )
+
+    snap_distance = distance_m(
+        lat, lon,
+        graph.nodes[nearest]["y"],
+        graph.nodes[nearest]["x"]
+    )
+
+    if snap_distance > settings.max_snap_distance_m:
+        raise LocationTooFarError(
+            f"Location is {round(snap_distance)} m from the nearest road. "
+            f"Maximum allowed distance is {settings.max_snap_distance_m} m."
+        )
+
+    return nearest
 
 
 def _report_affects_edge(u, v, graph, report):
@@ -46,15 +76,14 @@ def _edge_risk(
         key = _segment_key(osm_id, u, v)
         prediction = risk_by_segment.get(key)
 
-        if prediction and prediction["risk_score"] is not None:
-            risk = max(risk, prediction["risk_score"])
+        if prediction and prediction.get("risk_score") is not None:
+            risk = float(prediction["risk_score"])
 
     for report in reports:
         if _report_affects_edge(u, v, graph, report):
             if report["confirmations"] >= settings.report_confirmation_threshold:
                 if block_confirmed:
                     return None
-
                 risk = 1.0
             else:
                 risk = max(risk, 0.55)
@@ -81,12 +110,10 @@ def _select_edge(
         if risk is None:
             continue
 
-        if mode == "normal":
-            cost = length
-        else:
-            cost = length * (
-                1 + settings.routing_risk_weight * risk
-            )
+        cost = (
+            length if mode == "normal"
+            else length * (1 + settings.routing_risk_weight * risk)
+        )
 
         if best_cost is None or cost < best_cost:
             best_cost = cost
@@ -103,9 +130,11 @@ def _weight_factory(graph, rain_mm_h, reports, risk_by_segment):
             risk_by_segment, "safer"
         )
 
-        return selected[1] * (
-            1 + settings.routing_risk_weight * selected[2]
-        ) if selected else None
+        if selected is None:
+            return None
+
+        _, length, risk = selected
+        return length * (1 + settings.routing_risk_weight * risk)
 
     return weight
 
@@ -159,7 +188,18 @@ def _describe(
 
     max_risk = max(risks, default=0.0)
 
+    route_signature = "|".join(
+        segment_ids[i] if segment_ids[i] is not None
+        else f"nodes-{path[i]}-{path[i + 1]}"
+        for i in range(len(path) - 1)
+    )
+
+    route_hash = hashlib.sha256(
+        route_signature.encode("utf-8")
+    ).hexdigest()[:16]
+
     return {
+        "route_id": f"route-{route_hash}",
         "coords": coords,
         "length_m": round(total_length),
         "max_risk": round(max_risk, 2),
@@ -184,23 +224,8 @@ def calculate_routes(
 ):
     risk_by_segment = risk_by_segment or {}
 
-    start = min(
-        graph.nodes,
-        key=lambda node: distance_m(
-            start_lat, start_lon,
-            graph.nodes[node]["y"],
-            graph.nodes[node]["x"]
-        )
-    )
-
-    end = min(
-        graph.nodes,
-        key=lambda node: distance_m(
-            end_lat, end_lon,
-            graph.nodes[node]["y"],
-            graph.nodes[node]["x"]
-        )
-    )
+    start = _nearest_node(graph, start_lat, start_lon)
+    end = _nearest_node(graph, end_lat, end_lon)
 
     normal_path = nx.shortest_path(
         graph, start, end, weight="length"

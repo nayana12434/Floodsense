@@ -60,10 +60,8 @@ def confirm_report(report_id):
 def list_active_road_risks():
     """
     Return every road segment, including segments without predictions.
-
-    The dictionary is keyed by the numeric Supabase road_id.
+    Dictionary is keyed by numeric Supabase road_id.
     """
-
     with connection() as conn:
         rows = conn.execute(
             """
@@ -106,3 +104,18 @@ def list_active_road_risks():
             }
             for row in rows
         }
+
+
+def cleanup_expired_reports():
+    """
+    Permanently delete expired citizen reports.
+    Historical road-risk observations are not affected.
+    """
+    with connection() as conn:
+        result = conn.execute(
+            """
+            DELETE FROM flood_reports
+            WHERE expires_at <= now()
+            """
+        )
+        return result.rowcount

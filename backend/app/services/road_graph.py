@@ -273,28 +273,37 @@ def get_graph():
         return _graph
 
     cache_dir = Path(settings.graph_cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-
     cache = cache_dir / "koramangala_drive.json"
 
-    if cache.exists():
+    if cache.is_file():
         try:
             cached_graph = _load_graph(cache)
 
             if cached_graph.number_of_edges() > 0:
                 _graph = cached_graph
-                logger.info("Loaded cached road graph")
+                logger.info("Loaded bundled road graph")
                 return _graph
 
-        except Exception:
-            logger.exception("Cached graph could not be loaded")
-            cache.unlink(missing_ok=True)
+            raise RuntimeError("The bundled road graph contains no edges")
 
+        except Exception as exc:
+            logger.exception("Bundled road graph could not be loaded")
+            if settings.app_env.strip().lower() == "production":
+                raise RuntimeError(
+                    "The bundled Koramangala road graph is invalid. "
+                    "Redeploy with data/graphs/koramangala_drive.json."
+                ) from exc
+
+    if settings.app_env.strip().lower() == "production":
+        raise RuntimeError(
+            "The bundled Koramangala road graph is missing. "
+            "Include data/graphs/koramangala_drive.json in the deployment."
+        )
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
     data = _download_roads()
     _graph = _build_graph(data)
-
     _save_graph(_graph, cache)
-
     return _graph
 
 
