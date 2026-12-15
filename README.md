@@ -56,3 +56,34 @@ Build the frontend (`cd frontend && npm install && npm run build`), then run the
 ## Important limitations
 The baseline risk adapter is rainfall-based and is not a validated flood probability. No real elevation-derived vulnerability or trained model is included yet; Person 2 should implement the documented `get_risk_for_road(road_id, lat, lon, at_time, rain_mm_h)` adapter with validated data. Citizen confirmation currently counts confirmations but does not authenticate distinct people; do not use it as authoritative closure evidence until authentication and per-user uniqueness are implemented. The app reports lower relative risk, never guaranteed safety.
 
+## Current Implementation – Person 2
+
+### Data Collection
+- Rainfall forecast collected using Open-Meteo.
+- Road network data collected from OpenStreetMap.
+- Road IDs mapped using a consistent road_id and segment_id.
+- Elevation data collected for 5,000 road segments so far.
+
+### Data Preprocessing
+- Combined road network, rainfall and elevation datasets.
+- Generated road-level hourly features.
+- Processed dataset contains 1,112,184 records and 15,447 unique roads.
+
+### Features
+- road_id
+- segment_id
+- osm_way_id
+- highway
+- length_m
+- elevation_m
+- forecast_at
+- precipitation_mm
+- rain_probability
+
+### Prediction
+- Rule-based baseline prediction implemented in predict.py.
+- Supervised model training is pending reliable historical flood labels.
+- flood_labels.csv is currently empty.
+
+### Important Limitation
+Elevation coverage is currently partial (5,000 of 15,447 roads). Missing elevation values must be handled carefully. Current risk scores are baseline estimates, not calibrated flood probabilities.
