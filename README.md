@@ -1,28 +1,58 @@
 # FloodSense
-Waterlogging-aware routing (prototype). Orange = shortest route, green = lower risk.
-Needs Python 3.11+, Node 20+ and internet.
 
-## Run (Windows PowerShell)
-Terminal 1:
+Waterlogging-aware route comparison for Koramangala, Bengaluru.
 
-    cd backend
-    py -m venv .venv
-    .venv\Scripts\python -m pip install -r requirements.txt
-    .venv\Scripts\python -m uvicorn app.main:app --reload
+## Architecture
+- React + Leaflet frontend
+- FastAPI backend; serves the built frontend in production
+- OSMnx + NetworkX for driving-road graph and route computation
+- Supabase PostgreSQL with PostGIS for persistent reports and geospatial records
+- Open-Meteo hourly precipitation forecast
 
-Terminal 2:
+## Requirements
+Python 3.11+, Node.js 20+, and a Supabase PostgreSQL project with PostGIS enabled.
 
-    cd frontend
-    npm install
-    npm run dev
+## Local setup (Windows CMD)
 
-Open http://localhost:5173. Tests: in `backend`, run `.venv\Scripts\python -m pytest`.
+1. Create backend environment:
+   ```
+   cd backend
+   py -3.11 -m venv .venv
+   .venv\Scripts\activate.bat
+   python -m pip install -r requirements.txt
+   copy .env.example .env
+   ```
+2. Edit `backend\.env` and set `DATABASE_URL` to your Supabase PostgreSQL connection string. Use the Supabase Connect panel and require SSL.
+3. In Supabase SQL Editor, run `backend/sql/schema.sql`.
+4. Start backend:
+   ```
+   python -m uvicorn app.main:app --reload
+   ```
+5. In a second CMD terminal:
+   ```
+   cd frontend
+   npm install
+   npm run dev
+   ```
+6. Open http://localhost:5173. API docs: http://127.0.0.1:8000/docs
 
-## Team
-- Person 1: `backend/app/main.py`, `routing.py`, deployment, GitHub
-- Person 2: `ml/`, `backend/app/risk.py`, `backend/data/`
-- Person 3: `frontend/`, `reports.py`
+## Tests
+From `backend` with the virtual environment active:
+```
+python -m pytest -q
+```
 
-## Limits
-Hotspots are made-up samples. Reports have no login or spam protection.
-Storm replay, photo upload, PostGIS and LightGBM are not built yet.
+## Single-service deployment
+Build the frontend (`cd frontend && npm install && npm run build`), then run the backend from `backend`. FastAPI serves `frontend/dist` when it exists. The included Dockerfile builds both frontend and backend into one container. Set `DATABASE_URL` as a deployment secret; never commit `.env`.
+
+## API contract retained
+- `GET /api/config` -> `{center, hotspots}`
+- `GET /api/rain` -> `{rain_mm, forecast_time, source, period}`
+- `GET /api/route?start_lat=...&start_lon=...&end_lat=...&end_lon=...&rain_mm=...` -> `{normal, safer}`
+- `GET /api/reports`
+- `POST /api/reports` with `{lat, lon, description?}`
+- `POST /api/reports/{id}/confirm`
+
+## Important limitations
+The baseline risk adapter is rainfall-based and is not a validated flood probability. No real elevation-derived vulnerability or trained model is included yet; Person 2 should implement the documented `get_risk_for_road(road_id, lat, lon, at_time, rain_mm_h)` adapter with validated data. Citizen confirmation currently counts confirmations but does not authenticate distinct people; do not use it as authoritative closure evidence until authentication and per-user uniqueness are implemented. The app reports lower relative risk, never guaranteed safety.
+

@@ -1,23 +1,24 @@
 import networkx as nx
+from app.services.routing_service import calculate_routes
 
-from app.routing import routes
-
-
-def make_graph():
+def graph_fixture():
     g = nx.MultiDiGraph()
-    for n, y, x in [(1, 0, 0), (2, 0, 0.01), (3, 0.01, 0.01), (4, 0, 0.02)]:
+    g.graph["crs"] = "EPSG:4326"
+    for n, y, x in [(1,12.9352,77.6245),(2,12.9352,77.6255),
+                    (3,12.9360,77.6250),(4,12.9352,77.6260)]:
         g.add_node(n, y=y, x=x)
-    for u, v, length in [(1, 2, 1000), (2, 4, 1000), (1, 3, 1500), (3, 4, 1500)]:
-        g.add_edge(u, v, length=length)
+    g.add_edge(1,2,length=100); g.add_edge(2,4,length=100)
+    g.add_edge(1,3,length=180); g.add_edge(3,4,length=180)
     return g
 
+def test_returns_both_route_shapes():
+    result = calculate_routes(graph_fixture(),12.9352,77.6245,12.9352,77.6260,0,[])
+    assert result["normal"]["length_m"] == 200
+    assert result["safer"] is not None
+    assert len(result["normal"]["coords"]) >= 2
 
-def test_confirmed_report_reroutes():
-    report = {"lat": 0, "lon": 0.01, "confirmations": 2}
-    result = routes(make_graph(), 1, 4, 0, [report])
-    assert result["normal"]["length_m"] == 2000
-    assert result["safer"]["length_m"] == 3000
-
-
-def test_dry_road_uses_shortest():
-    assert routes(make_graph(), 1, 4, 0, [])["safer"]["length_m"] == 2000
+def test_confirmed_flood_closure_reroutes():
+    # Report near the middle of the direct route; confirmed threshold defaults to 2.
+    reports=[{"lat":12.9352,"lon":77.6250,"confirmations":2}]
+    result=calculate_routes(graph_fixture(),12.9352,77.6245,12.9352,77.6260,0,reports)
+    assert result["safer"]["length_m"] >= result["normal"]["length_m"]

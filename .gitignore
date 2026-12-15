@@ -1,7 +1,10 @@
+.env
+backend/.env
+backend/.venv/
 .venv/
-node_modules/
-dist/
-__pycache__/
-backend/data/reports.db
-backend/data/roads.graphml
-cache/
+**/__pycache__/
+**/.pytest_cache/
+**/node_modules/
+frontend/dist/
+backend/data/graphs/
+*.py[cod]
